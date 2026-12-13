@@ -36,7 +36,55 @@ export class VocabularyUndoStore {
   readonly revision=signal(0);readonly busy=signal(false);
   private read<T>(key:string,fallback:T):T{const raw=localStorage.getItem(this.workspace.storageKey(key));return raw===null?fallback:JSON.parse(raw);}
   pending():boolean{return this.read(VOCABULARY_UNDO_PENDING,null)!==null;}
-  pendingLesson():VocabularyDailyLesson|null{const pending=this.read<Pending|null>(VOCABULARY_UNDO_PENDING,null);if(!pending)return null;this.validate(pending.receipt);return pending.receipt.after;}
+  pendingRaw(){return localStorage.getItem(this.workspace.storageKey(VOCABULARY_UNDO_PENDING));}
+
+  // Old clients wrote this lock BEFORE checking whether the answer was still
+  // reversible. Preserve the evidence locally, never replay a stale snapshot.
+  private archive(raw:string){
+    const key=this.workspace.storageKey(VOCABULARY_UNDO_PENDING);
+    const backup=key+'.retired.'+crypto.randomUUID();
+    if(this.busy()||this.pendingRaw()!==raw)throw Error('Vocabulary recovery changed');
+    localStorage.setItem(backup,raw);
+    if(localStorage.getItem(backup)!==raw||this.pendingRaw()!==raw)throw Error('Vocabulary recovery backup failed');
+    localStorage.removeItem(key);
+    this.revision.update(n=>n+1);
+    return null;
+  }
+  pendingLesson():VocabularyDailyLesson|null{
+    const raw=this.pendingRaw();
+    if(raw===null)return null;
+    let pending:Pending;
+    try{
+      pending=JSON.parse(raw);
+      this.validate(pending.receipt);
+      if(pending.version!==1||!this.matches(pending.receipt,pending.expected))throw Error('Invalid pending lesson');
+    }catch{return this.archive(raw);}
+    const r=pending.receipt;
+    const current=this.read<Record<string,VocabularyDailyLesson>>(VOCABULARY_LESSONS_KEY,{})[r.after.day];
+    // REVOKED precedes the very first change to attempts, FSRS or lesson data.
+    if(!this.revoked(r.attempt)||this.closed(r.after.session.id)||
+      (!same(current,pending.expected)&&!same(current,r.before)))return this.archive(raw);
+    return r.after;
+  }
+
+  retireConflict(raw:string){
+    const {receipt:r,expected}=JSON.parse(raw) as Pending;
+    this.validate(r);
+    const current=this.read<Record<string,VocabularyDailyLesson>>(VOCABULARY_LESSONS_KEY,{})[r.after.day];
+    const card=this.read<Record<string,VocabularyStudyProgress>>(PROGRESS,{})[r.key]??null;
+    const event=r.event&&this.read<VocabularyReviewEvent[]>(EVENTS,[]).find(e=>e.id===r.event!.id);
+    const weak=this.read<WeaknessRecord[]>(WEAKNESSES_KEY,[]).find(w=>weaknessKey(w)===weaknessKey(r.weaknessAfter))??null;
+    const changed=(value:unknown,before:unknown,after:unknown)=>!same(value,before)&&!same(value,after);
+    // Never discard a retryable half-write or an outstanding outbox confirmation.
+    if(this.closed(r.after.session.id)||changed(current,r.before,expected)||
+      changed(card,r.progressBefore,r.progressAfter)||changed(weak,r.weaknessBefore,r.weaknessAfter)||
+      (event&&!same(event,r.event))||
+      (same(current,expected)&&same(card,r.progressAfter)&&same(event,r.event)&&same(weak,r.weaknessAfter))){
+      this.archive(raw);
+      return true;
+    }
+    return false;
+  }
   assertIdle(){if(this.busy()||this.pending())throw Error('Vocabulary undo needs recovery');}
   assertNotRevoked(attempt:AttemptEvent){const revoked=this.read<{sessionId:string;ids:string[]}|null>(REVOKED,null);if(revoked&&revoked.sessionId===attempt.sessionId&&revoked.ids.includes(attempt.id))throw Error('Vocabulary answer was revoked');}
   private revoked(attempt:AttemptEvent){const value=this.read<{sessionId:string;ids:string[]}|null>(REVOKED,null);return !!value&&value.sessionId===attempt.sessionId&&value.ids.includes(attempt.id);}
@@ -117,7 +165,9 @@ export class VocabularyUndoStore {
       write(REVOKED,{sessionId,ids:ids.includes(r.attempt.id)?ids:[...ids,r.attempt.id]});
       // Retraction commits first; the durable journal blocks every subsequent answer until all projections agree.
       await retractVocabularyAttempt(r.attempt,owner);guard();this.attempts.revision.update(n=>n+1);
-      if(this.closed(sessionId)||!same(read<Record<string,VocabularyDailyLesson>>(VOCABULARY_LESSONS_KEY,{})[r.before.day],current))throw Error('Vocabulary lesson changed while retracting');
+      if(this.closed(sessionId)||!same(read(VOCABULARY_UNDO_PENDING,null),pending)||
+        !same(read(VOCABULARY_LESSONS_KEY,{}),all)||!same(read(PROGRESS,{}),progress)||
+        !same(read(EVENTS,[]),events)||!same(read(WEAKNESSES_KEY,[]),records))throw Error('Vocabulary changed while retracting');
       const queued=read<AttemptEvent[]>(PENDING,[]);write(PENDING,queued.filter(e=>e.id!==r.attempt.id));
       if(r.progressBefore)progress[r.key]=r.progressBefore;else delete progress[r.key];
       write(PROGRESS,progress);write(EVENTS,events.filter(e=>e.id!==r.event?.id));
@@ -132,6 +182,7 @@ export class VocabularyUndoStore {
         ||!same(read<WeaknessRecord[]>(WEAKNESSES_KEY,[]).find(w=>weaknessKey(w)===key)??null,r.weaknessBefore)
         ||read<AttemptEvent[]>(PENDING,[]).some(e=>e.id===r.attempt.id))throw Error('Vocabulary undo verification failed');
       // Retain the terminal receipt: even an exception after journal removal can verify this exact operation.
+      if(!same(read(VOCABULARY_UNDO_PENDING,null),pending))throw Error('Vocabulary recovery changed');
       write(VOCABULARY_UNDO_RECEIPT,r);guard();localStorage.removeItem(this.workspace.storageKey(VOCABULARY_UNDO_PENDING,owner));guard();
       this.storage.cloudRevision.update(n=>n+1);this.revision.update(n=>n+1);return r.before;
     }finally{this.busy.set(false);}

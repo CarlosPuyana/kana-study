@@ -3,6 +3,7 @@ import {IDBFactory,IDBKeyRange} from 'fake-indexeddb';
 import {VOCABULARY_N5} from '../../data/vocabulary-n5.generated';
 import {VOCABULARY_QUESTION_TYPES,VocabularyStudyUnit} from '../models/vocabulary.model';
 import {AttemptEvent} from '../models/attempt-event.model';
+import {VocabularyStudyProgress} from '../models/vocabulary-study.model';
 import {VocabularySessionService} from './vocabulary-session.service';
 import {VocabularyProgressService} from './vocabulary-progress.service';
 import {VocabularyMedalService} from './vocabulary-medal.service';
@@ -130,6 +131,39 @@ describe('Vocabulary explicit durable undo of the last open-lesson answer',()=>{
     session.start('self-assessment');answer('good');expect(session.canUndo()).toBe(true);localStorage.removeItem(VOCABULARY_UNDO_RECEIPT);session.clear();session.start('self-assessment');expect(session.canUndo()).toBe(false);
     answer('good');answer('good');answer('good');expect(session.completed()).toBe(true);expect(session.canUndo()).toBe(false);await session.undo();expect(TestBed.inject(SessionHistoryService).sessions()).toHaveLength(1);expect(progress.completedToday()).toBe(true);expect(session.start('self-assessment')).toBe(false);
     session.startPractice(pool);expect(session.canUndo()).toBe(false);
+  });
+  it('retires a three-day preflight lock for just the affected account and accepts new answers',async()=>{
+    const workspace=TestBed.inject(WorkspaceService);
+    workspace.activateUser('synthetic-a');
+    session.start('self-assessment');answer('good');await events();
+    const before=structuredClone(session.session()),key=workspace.storageKey(VOCABULARY_UNDO_PENDING);
+    const other=workspace.storageKey(VOCABULARY_UNDO_PENDING,'user:synthetic-b');
+    // A changed weakness after answering made every legacy retry fail before retraction.
+    const records=raw<{attempts:number}[]>(WEAKNESSES_KEY)!;
+    records[0].attempts++;
+    localStorage.setItem(workspace.storageKey(WEAKNESSES_KEY),JSON.stringify(records));
+    await session.undo();expect(session.error()).toBe(true);
+    const lock=localStorage.getItem(key);expect(lock).toBeTruthy();
+    localStorage.setItem(other,'other');
+    const progressBefore=raw(PROGRESS),reviews=raw(EVENTS);
+    vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));await reload();
+    expect(session.error()).toBe(false);expect(session.session()).toEqual(before);
+    expect(raw(PROGRESS)).toEqual(progressBefore);expect(raw(EVENTS)).toEqual(reviews);
+    expect(await events()).toHaveLength(1);expect(localStorage.getItem(key)).toBeNull();
+    expect(localStorage.getItem(other)).toBe('other');
+    expect(Object.keys(localStorage).filter(k=>k.startsWith(key+'.retired.')).map(k=>localStorage.getItem(k))).toEqual([lock]);
+    answer('good');await reload();expect(await events()).toHaveLength(2);expect(session.error()).toBe(false);
+  });
+  it('keeps a newer review when an interrupted reversal meets a changed card',async()=>{
+    session.start('self-assessment');answer('good');await events();
+    const open=vi.spyOn(indexedDB,'open').mockImplementation(()=>{throw Error('offline');});
+    await session.undo();open.mockRestore();
+    const newer=raw<Record<string,VocabularyStudyProgress>>(PROGRESS)!;
+    newer[pool[0].key]={...newer[pool[0].key],totalAttempts:3};
+    localStorage.setItem(PROGRESS,JSON.stringify(newer));
+    await reload();await session.recoverPendingUndo();
+    expect(raw(PROGRESS)).toEqual(newer);expect(session.error()).toBe(false);
+    expect(raw(VOCABULARY_UNDO_PENDING)).toBeNull();answer('again');
   });
   it('verifies day and head even when a stale button was rendered earlier',async()=>{
     session.start('self-assessment');answer('good');expect(session.canUndo()).toBe(true);vi.setSystemTime(new Date('2026-11-11T12:00:00Z'));await session.undo();expect(session.error()).toBe(true);expect(session.session()!.attempts).toBe(1);expect(await events()).toHaveLength(1);expect(raw(VOCABULARY_UNDO_PENDING)).toBeNull();

@@ -55,6 +55,20 @@ export class VocabularySessionService {
   constructor(){effect(()=>{const owner=this.workspace.active(),epoch=this.workspace.activationRevision();untracked(()=>{const s=this.state();if(s&&(s.owner!==owner||s.epoch!==epoch))this.clear();});});}
   start(mode:LearningMode){if(this.undoBusy())return false;try{const recovery=this.undoStore.pendingLesson();if(recovery){this.restore(this.lessons.active()??recovery,true);this.undoRequested=true;this.error.set(true);return true;}this.progress.recover?.();if(this.progress.error?.())return false;const lesson=this.lessons.active();if(lesson)return this.restore(lesson);if(this.progress.completedToday?.())return false;return this.initialize(this.progress.buildRound(),mode,false);}catch{this.error.set(true);return false;}}
   undoError(){return this.undoRequested;}
+  async recoverPendingUndo(){
+    const state=this.state();
+    if(!state||!this.undoRequested||this.undoBusy()||!this.valid())return;
+    try{
+      const raw=this.undoStore.pendingRaw();
+      if(raw===null){this.start(state.session.mode);return;}
+      await this.undo();
+      if(this.state()!==state||!this.valid()||!this.undoRequested)return;
+      if(this.undoStore.retireConflict(raw)){
+        this.clear(false);
+        if(!this.start(state.session.mode))this.error.set(true);
+      }
+    }catch{if(this.state()===state)this.error.set(true);}
+  }
   private restore(saved:VocabularyDailyLesson,recovery=false,preserveClock=false){
     const lesson=consolidateVocabularyLesson(saved);if(lesson!==saved)this.lessons.save(lesson);
     this.clear(!preserveClock);const session=structuredClone(lesson.session),queue=[...(lesson.pendingKeys??[])];

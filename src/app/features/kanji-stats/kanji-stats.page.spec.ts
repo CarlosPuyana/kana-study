@@ -31,6 +31,8 @@ describe('Kanji K4 statistics presentation',()=>{
     expect(f.componentInstance.activity().seconds).toBeNull();
   });
   it('shows partial data, links difficult kanji to their detail, and reloads without study writes',async()=>{
+    // refresh() uses the wall clock. Keep it in the same window as the fixture.
+    vi.spyOn(Date,'now').mockReturnValue(NOW.getTime());
     const p=k4Progress();progress.allProgress.set({[p.key]:p});progress.reviewEvents.set([k4Review(0,'again'),k4Review(1,'again'),k4Review(2,'good')]);
     const f=await render();expect(f.componentInstance.overview().learning).toBe(1);
     expect(f.nativeElement.querySelector('[data-testid="normal-reviews"]').textContent).toBe('3');
