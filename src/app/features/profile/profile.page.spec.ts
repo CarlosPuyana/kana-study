@@ -14,7 +14,7 @@ describe('Profile V2',()=>{
   beforeEach(()=>{
     localStorage.clear();
     vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener:vi.fn(),removeEventListener:vi.fn()})));
-    rpc=vi.fn(async()=>({data:[{position:1,username:'tester',display_name:'Tester',study_seconds:8299,medal_count:5,is_current_user:true}],error:null}));
+    rpc=vi.fn(async()=>({data:[{position:1,username:'tester',display_name:'Tester',study_seconds:8299,medal_count:5,vocabulary_streak:7,is_current_user:true}],error:null}));
     syncNow=vi.fn(async()=>true);load=vi.fn(async()=>stats);
     TestBed.configureTestingModule({providers:[provideRouter([]),
       {provide:AuthService,useValue:{authenticated:()=>true,profile:()=>({displayName:'Tester',username:'tester',bio:'Bio',createdAt:'2026-10-01T00:00:00Z'}),initials:()=> 'T',user:()=>({email:'private@example.test'})}},
@@ -44,6 +44,8 @@ describe('Profile V2',()=>{
   });
   it('loads only on opening ranking, highlights current user and reuses loaded entries',async()=>{
     const f=TestBed.createComponent(ProfilePage);f.componentInstance.selectView('leaderboard');await f.whenStable();f.detectChanges();
+    expect(f.nativeElement.querySelector('th.streak').textContent).toContain('🔥');
+    expect(f.nativeElement.querySelector('.current-user td.streak').textContent).toBe('7');
     expect(f.nativeElement.querySelector('.current-user').textContent).toContain('Tú');expect(f.nativeElement.querySelector('table').textContent).not.toContain('private@example.test');
     f.componentInstance.selectView('summary');f.componentInstance.selectView('leaderboard');await f.whenStable();expect(rpc).toHaveBeenCalledTimes(1);
   });

@@ -12,12 +12,13 @@ export function mapLeaderboard(value: unknown): LeaderboardEntry[] {
   return value.flatMap((item: unknown) => {
     if (!item || typeof item !== 'object') return [];
     const row = item as Record<string, unknown>;
+    const vocabularyStreak = number(row['vocabulary_streak']);
     const position = number(row['position']), studySeconds = number(row['study_seconds']), medalCount = number(row['medal_count']);
-    if (position === null || position < 1 || studySeconds === null || medalCount === null
+    if (vocabularyStreak === null || position === null || position < 1 || studySeconds === null || medalCount === null
       || typeof row['username'] !== 'string' || !/^[A-Za-z0-9_-]{3,24}$/u.test(row['username'])
       || typeof row['display_name'] !== 'string' || !row['display_name'].trim() || row['display_name'].length > 80
       || typeof row['is_current_user'] !== 'boolean') return [];
-    return [{ position, username: row['username'], displayName: row['display_name'], studySeconds, medalCount, isCurrentUser: row['is_current_user'] }];
+    return [{ position, username: row['username'], displayName: row['display_name'], studySeconds, medalCount, vocabularyStreak, isCurrentUser: row['is_current_user'] }];
   });
 }
 
@@ -38,7 +39,7 @@ export class LeaderboardService {
     try {
       const client = await this.supabase.getClient();
       if (!client) throw new Error('Unavailable');
-      const {data, error} = await client.rpc('get_leaderboard_v1');
+      const {data, error} = await client.rpc('get_leaderboard_v2');
       if (error) throw error;
       this.entries.set(mapLeaderboard(data)); this.status.set('loaded');
     } catch { this.status.set('error'); } // Retain the last valid ranking on refresh failure.
